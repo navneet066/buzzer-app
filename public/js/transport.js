@@ -1,9 +1,9 @@
-import { P2PTransport } from './p2pTransport.js';
+import { RelayTransport } from './relayTransport.js';
 
-function shouldForceP2P() {
+function shouldForceRelay() {
   const params = new URLSearchParams(window.location.search);
   const override = params.get('transport');
-  if (override === 'p2p') return true;
+  if (override === 'relay' || override === 'p2p') return true;
   if (override === 'ws') return false;
   if (window.location.protocol === 'file:') return true;
   if (window.location.hostname.endsWith('.github.io')) return true;
@@ -12,7 +12,7 @@ function shouldForceP2P() {
 
 /**
  * Hybrid transport that uses the Node.js WebSocket server when available,
- * and seamlessly switches to WebRTC P2P mode on static hosts like GitHub Pages.
+ * and seamlessly switches to the 5G-safe MQTT-over-WSS cloud relay on GitHub Pages / static hosts.
  */
 export class HybridTransport {
   constructor({ onMessage, onStatus, getReconnectPayload }) {
@@ -22,23 +22,23 @@ export class HybridTransport {
 
     this.mode = 'ws';
     this.ws = null;
-    this.p2p = null;
+    this.relay = null;
     this.wsEverOpened = false;
     this.reconnectDelay = 800;
     this.pendingMessages = [];
   }
 
   start() {
-    if (shouldForceP2P()) {
-      this._switchToP2P();
+    if (shouldForceRelay()) {
+      this._switchToRelay();
       return;
     }
     this._connectWs();
   }
 
   send(payload) {
-    if (this.mode === 'p2p' && this.p2p) {
-      this.p2p.send(payload);
+    if (this.mode === 'relay' && this.relay) {
+      this.relay.send(payload);
       return;
     }
 
@@ -50,14 +50,13 @@ export class HybridTransport {
   }
 
   disconnectRoom() {
-    if (this.mode === 'p2p' && this.p2p) {
-      this.p2p.destroy();
-      this.p2p.start();
+    if (this.mode === 'relay' && this.relay) {
+      this.relay.disconnectRoom();
     }
   }
 
-  _switchToP2P() {
-    this.mode = 'p2p';
+  _switchToRelay() {
+    this.mode = 'relay';
     if (this.ws) {
       try {
         this.ws.onopen = null;
@@ -71,14 +70,14 @@ export class HybridTransport {
       this.ws = null;
     }
 
-    this.p2p = new P2PTransport({
+    this.relay = new RelayTransport({
       onMessage: this.onMessage,
       onStatus: this.onStatus,
     });
-    this.p2p.start();
+    this.relay.start();
 
     while (this.pendingMessages.length > 0) {
-      this.p2p.send(this.pendingMessages.shift());
+      this.relay.send(this.pendingMessages.shift());
     }
   }
 
@@ -91,7 +90,7 @@ export class HybridTransport {
     try {
       ws = new WebSocket(wsUrl);
     } catch {
-      this._switchToP2P();
+      this._switchToRelay();
       return;
     }
     this.ws = ws;
@@ -99,7 +98,7 @@ export class HybridTransport {
     const initialTimer = !this.wsEverOpened
       ? setTimeout(() => {
           if (!this.wsEverOpened && this.mode === 'ws') {
-            this._switchToP2P();
+            this._switchToRelay();
           }
         }, 2500)
       : null;
@@ -135,8 +134,8 @@ export class HybridTransport {
       if (this.mode !== 'ws') return;
 
       if (!this.wsEverOpened) {
-        // No WebSocket server available on this host — fall back to P2P mode
-        this._switchToP2P();
+        // No WebSocket server available on this host — fall back to cloud WSS relay
+        this._switchToRelay();
         return;
       }
 

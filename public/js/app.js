@@ -603,10 +603,10 @@ function updateShareLinks() {
 
   const isLocalhost =
     window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1';
-  if (transport?.mode === 'p2p') {
+  if (transport?.mode === 'relay') {
     el.hostLanHint.classList.remove('hidden');
     el.hostLanHint.textContent =
-      'Live Web P2P room — keep this organizer tab open while players buzz in.';
+      'Live cloud room — keep this organizer screen open while players buzz in.';
   } else if (isLocalhost && state.serverInfo && state.serverInfo.lanAddresses?.length > 0) {
     el.hostLanHint.classList.remove('hidden');
     el.hostLanHint.innerHTML = `Same Wi-Fi share URL: <code>${escapeHtml(shareUrl)}</code>`;

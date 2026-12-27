@@ -5,7 +5,7 @@
 A fast, zero-setup multiplayer buzzer web application for trivia nights, quiz bowls, and party games. An organizer creates a room for `N` players, enters player names, shares a join link or QR code, activates buzzers in real time, and gets instant millisecond-accurate rankings (`#1`, `#2`, `#3`…).
 
 Runs in two modes automatically:
-- **Public Web (GitHub Pages)**: Uses PeerJS WebRTC peer-to-peer rooms directly in the browser — zero backend needed.
+- **Public Web (GitHub Pages)**: Uses secure MQTT-over-WSS cloud relay (works reliably across 5G mobile networks, Wi-Fi, and firewalls) — zero backend needed.
 - **Self-Hosted Node.js Server**: Uses a low-latency WebSocket server (`npm start`, Render, or Docker) for local Wi-Fi or dedicated server hosting.
 
 ## Features
