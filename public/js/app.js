@@ -1,4 +1,6 @@
 import { soundEngine } from './audio.js';
+import { HybridTransport } from './transport.js';
+import qrcode from './vendor/qrcode.mjs';
 
 /* ==========================================================================
    DOM References
@@ -224,8 +226,10 @@ function fallbackCopy(text, label) {
 }
 
 /* ==========================================================================
-   WebSocket Layer
+   Transport Layer (WebSocket + WebRTC P2P fallback)
    ========================================================================== */
+
+let transport = null;
 
 function updateConnectionBadge(status, label) {
   el.connDot.className = `dot dot-${status}`;
@@ -233,74 +237,40 @@ function updateConnectionBadge(status, label) {
 }
 
 function sendWs(payload) {
-  if (state.ws && state.ws.readyState === WebSocket.OPEN) {
-    state.ws.send(JSON.stringify(payload));
-  } else {
-    state.pendingMessages.push(payload);
+  if (transport) {
+    transport.send(payload);
   }
 }
 
 function connectWebSocket() {
-  const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-  const wsUrl = `${protocol}//${window.location.host}/ws`;
-  updateConnectionBadge('warn', 'Connecting');
-
-  const ws = new WebSocket(wsUrl);
-  state.ws = ws;
-
-  ws.addEventListener('open', () => {
-    state.wsConnected = true;
-    state.reconnectDelay = 800;
-    updateConnectionBadge('online', 'Connected');
-
-    // Re-attach active session on reconnect
-    if (state.role === 'host' && state.roomCode && state.hostToken) {
-      ws.send(JSON.stringify({
-        type: 'reconnect_host',
-        code: state.roomCode,
-        hostToken: state.hostToken,
-      }));
-    } else if (state.role === 'player' && state.roomCode && state.playerToken) {
-      ws.send(JSON.stringify({
-        type: 'reconnect_player',
-        code: state.roomCode,
-        playerToken: state.playerToken,
-      }));
-    } else if (state.role === 'viewer' && state.roomCode) {
-      ws.send(JSON.stringify({
-        type: 'inspect_room',
-        code: state.roomCode,
-      }));
-    }
-
-    // Flush queued messages
-    while (state.pendingMessages.length > 0) {
-      ws.send(JSON.stringify(state.pendingMessages.shift()));
-    }
+  transport = new HybridTransport({
+    onMessage: handleServerMessage,
+    onStatus: updateConnectionBadge,
+    getReconnectPayload: () => {
+      if (state.role === 'host' && state.roomCode && state.hostToken) {
+        return {
+          type: 'reconnect_host',
+          code: state.roomCode,
+          hostToken: state.hostToken,
+        };
+      }
+      if (state.role === 'player' && state.roomCode && state.playerToken) {
+        return {
+          type: 'reconnect_player',
+          code: state.roomCode,
+          playerToken: state.playerToken,
+        };
+      }
+      if (state.role === 'viewer' && state.roomCode) {
+        return {
+          type: 'inspect_room',
+          code: state.roomCode,
+        };
+      }
+      return null;
+    },
   });
-
-  ws.addEventListener('message', (event) => {
-    let msg;
-    try {
-      msg = JSON.parse(event.data);
-    } catch {
-      return;
-    }
-    handleServerMessage(msg);
-  });
-
-  ws.addEventListener('close', () => {
-    state.wsConnected = false;
-    updateConnectionBadge('offline', 'Reconnecting');
-    setTimeout(() => {
-      state.reconnectDelay = Math.min(state.reconnectDelay * 1.6, 5000);
-      connectWebSocket();
-    }, state.reconnectDelay);
-  });
-
-  ws.addEventListener('error', () => {
-    ws.close();
-  });
+  transport.start();
 }
 
 function handleServerMessage(msg) {
@@ -496,6 +466,7 @@ function renderCurrentView() {
 }
 
 function resetToLanding() {
+  transport?.disconnectRoom();
   state.role = null;
   state.roomCode = null;
   state.hostToken = null;
@@ -586,16 +557,33 @@ function toggleBulkMode() {
    Host Console Rendering
    ========================================================================== */
 
+function renderLocalQrSvg(text) {
+  try {
+    const qr = qrcode(0, 'M');
+    qr.addData(text);
+    qr.make();
+    return qr.createSvgTag({ scalable: true, margin: 1 });
+  } catch {
+    return '';
+  }
+}
+
 function getShareUrl() {
-  if (!state.roomCode) return window.location.origin;
+  const basePath = window.location.pathname || '/';
+  if (!state.roomCode) return `${window.location.origin}${basePath}`;
   const isLocalhost =
     window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1';
-  if (isLocalhost && state.serverInfo && state.serverInfo.lanAddresses?.length > 0) {
+  if (
+    transport?.mode === 'ws' &&
+    isLocalhost &&
+    state.serverInfo &&
+    state.serverInfo.lanAddresses?.length > 0
+  ) {
     const lanIp = state.serverInfo.lanAddresses[0];
     const port = window.location.port || state.serverInfo.port || 3000;
-    return `${window.location.protocol}//${lanIp}:${port}/?room=${state.roomCode}`;
+    return `${window.location.protocol}//${lanIp}:${port}${basePath}?room=${state.roomCode}`;
   }
-  return `${window.location.origin}/?room=${state.roomCode}`;
+  return `${window.location.origin}${basePath}?room=${state.roomCode}`;
 }
 
 function updateShareLinks() {
@@ -605,12 +593,21 @@ function updateShareLinks() {
 
   if (el.hostQrFrame.dataset.qrText !== shareUrl) {
     el.hostQrFrame.dataset.qrText = shareUrl;
-    sendWs({ type: 'request_qr', text: shareUrl });
+    const svg = renderLocalQrSvg(shareUrl);
+    if (svg) {
+      el.hostQrFrame.innerHTML = svg;
+    } else if (transport?.mode === 'ws') {
+      sendWs({ type: 'request_qr', text: shareUrl });
+    }
   }
 
   const isLocalhost =
     window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1';
-  if (isLocalhost && state.serverInfo && state.serverInfo.lanAddresses?.length > 0) {
+  if (transport?.mode === 'p2p') {
+    el.hostLanHint.classList.remove('hidden');
+    el.hostLanHint.textContent =
+      'Live Web P2P room — keep this organizer tab open while players buzz in.';
+  } else if (isLocalhost && state.serverInfo && state.serverInfo.lanAddresses?.length > 0) {
     el.hostLanHint.classList.remove('hidden');
     el.hostLanHint.innerHTML = `Same Wi-Fi share URL: <code>${escapeHtml(shareUrl)}</code>`;
   } else {
